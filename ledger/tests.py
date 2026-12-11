@@ -403,6 +403,7 @@ class SiteConfigurationAdminTests(TestCase):
         self.assertEqual(tank_form.fields["product"].max_length, 90)
         self.assertEqual(tank_form.fields["capacity_litres"].max_digits, 12)
         self.assertEqual(tank_form.fields["capacity_litres"].widget.attrs["step"], "0.01")
+        self.assertEqual(tank_form.fields["import_to_pos"].label, "Import Tank into POS")
         self.assertEqual(nozzle_form.fields["name"].widget.attrs["data-nozzle-number"], "true")
         self.assertIn("js/nozzle_number_input.js", SiteAdmin.Media.js)
         self.assertTrue(all(
@@ -1495,6 +1496,137 @@ class DailyFuelReadingWorkflowTests(TestCase):
         imported_rows = next_preview.context["report"]["nozzles"]
         self.assertEqual(imported_rows[0]["selected_nozzle_id"], self.nozzle.pk)
         self.assertTrue(next_preview.context["overwrite_existing"])
+
+    def test_pos_import_excludes_disabled_tank_and_nozzles_until_enabled(self):
+        inactive_tank = Tank.objects.create(
+            site=self.site,
+            name="Tank 3",
+            product="Diesel",
+            import_to_pos=False,
+        )
+        inactive_nozzle = Nozzle.objects.create(tank=inactive_tank, name="Nozzle 13")
+        report = {
+            "period_from": datetime(2026, 10, 6, 0, 0),
+            "period_to": datetime(2026, 10, 6, 23, 59, 59),
+            "business_date": date(2026, 10, 6),
+            "site_name": "Reading Site",
+            "warnings": [],
+            "cash_up": {
+                "forecourt_total": Decimal("100.00"),
+                "safedrops": Decimal("20.00"),
+                "account_1": Decimal("3.00"),
+                "payout_1": Decimal("4.00"),
+            },
+            "fuel_sales": [{"grade": "Diesel", "litres": Decimal("10.00")}],
+            "tank_readings": [
+                {"row": 1, "grade": "Diesel", "grade_index": 1, "opening": Decimal("80.00"), "closing": Decimal("90.00")},
+                {"row": 2, "grade": "Diesel", "grade_index": 2, "opening": Decimal("60.00"), "closing": Decimal("70.00")},
+            ],
+            "nozzles": [
+                {"number": 1, "grade": "Diesel", "opening": Decimal("10.00"), "closing": Decimal("20.00"), "totalizer_litres": Decimal("10.00"), "sales_litres": Decimal("10.00"), "variance": Decimal("0.00")},
+                {"number": 13, "grade": "Diesel", "opening": Decimal("30.00"), "closing": Decimal("40.00"), "totalizer_litres": Decimal("10.00"), "sales_litres": Decimal("10.00"), "variance": Decimal("0.00")},
+            ],
+        }
+        import_url = f"{reverse('fuel-report-import', args=[self.site.slug])}?date=2026-10-06&shift=Night"
+        upload = SimpleUploadedFile("report.pdf", b"%PDF-report", content_type="application/pdf")
+
+        with patch("ledger.views.parse_pdf", return_value=report):
+            preview = self.client.post(import_url, {"action": "upload", "shift_label": "Night", "report_pdf": upload})
+
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual([row["number"] for row in preview.context["report"]["nozzles"]], [1])
+        self.assertEqual([row["grade_index"] for row in preview.context["report"]["tank_readings"]], [1])
+        self.assertContains(preview, "Nozzle 13")
+        self.assertContains(preview, "Tank row 2")
+        self.assertNotContains(preview, "Tank 3 / Diesel</option>")
+        confirmed = self.client.post(import_url, {
+            "action": "confirm",
+            "selected_date": "2026-10-06",
+            "report_token": preview.context["report_token"],
+            "shift_label": "Night",
+            "tank_diesel_1": str(self.tank.pk),
+            "tank_opening_diesel_1": "80.00",
+            "tank_closing_diesel_1": "90.00",
+            "cash_up_forecourt_total": "100.00",
+            "cash_up_safedrops": "20.00",
+            "cash_up_account_1": "3.00",
+            "cash_up_payout_1": "4.00",
+        })
+        self.assertEqual(confirmed.status_code, 302)
+        reading = DailyFuelReading.objects.get(site=self.site, business_date=date(2026, 10, 6), shift_label="Night")
+        self.assertFalse(reading.tank_readings.filter(tank=inactive_tank).exists())
+        self.assertFalse(reading.nozzle_readings.filter(nozzle=inactive_nozzle).exists())
+
+        inactive_tank.import_to_pos = True
+        inactive_tank.save(update_fields=["import_to_pos"])
+        later_report = {
+            **report,
+            "business_date": date(2026, 10, 7),
+            "period_from": datetime(2026, 10, 7, 0, 0),
+            "period_to": datetime(2026, 10, 7, 23, 59, 59),
+        }
+        later_url = f"{reverse('fuel-report-import', args=[self.site.slug])}?date=2026-10-07&shift=Night"
+        upload = SimpleUploadedFile("report.pdf", b"%PDF-report", content_type="application/pdf")
+        with patch("ledger.views.parse_pdf", return_value=later_report):
+            later_preview = self.client.post(later_url, {"action": "upload", "shift_label": "Night", "report_pdf": upload})
+        self.assertEqual([row["number"] for row in later_preview.context["report"]["nozzles"]], [1, 13])
+        self.assertEqual([row["grade_index"] for row in later_preview.context["report"]["tank_readings"]], [1, 2])
+        later_confirmed = self.client.post(later_url, {
+            "action": "confirm",
+            "selected_date": "2026-10-07",
+            "report_token": later_preview.context["report_token"],
+            "shift_label": "Night",
+            "tank_diesel_1": str(self.tank.pk),
+            "tank_opening_diesel_1": "80.00",
+            "tank_closing_diesel_1": "90.00",
+            "tank_diesel_2": str(inactive_tank.pk),
+            "tank_opening_diesel_2": "60.00",
+            "tank_closing_diesel_2": "70.00",
+            "cash_up_forecourt_total": "100.00",
+            "cash_up_safedrops": "20.00",
+            "cash_up_account_1": "3.00",
+            "cash_up_payout_1": "4.00",
+        })
+        self.assertEqual(later_confirmed.status_code, 302)
+        later_reading = DailyFuelReading.objects.get(site=self.site, business_date=date(2026, 10, 7), shift_label="Night")
+        self.assertTrue(later_reading.tank_readings.filter(tank=inactive_tank).exists())
+        self.assertTrue(later_reading.nozzle_readings.filter(nozzle=inactive_nozzle).exists())
+
+        self.site.use_tank_readings = False
+        self.site.save(update_fields=["use_tank_readings"])
+        site_disabled_report = {
+            **report,
+            "business_date": date(2026, 10, 8),
+            "period_from": datetime(2026, 10, 8, 0, 0),
+            "period_to": datetime(2026, 10, 8, 23, 59, 59),
+        }
+        site_disabled_url = f"{reverse('fuel-report-import', args=[self.site.slug])}?date=2026-10-08&shift=Night"
+        upload = SimpleUploadedFile("report.pdf", b"%PDF-report", content_type="application/pdf")
+        with patch("ledger.views.parse_pdf", return_value=site_disabled_report):
+            site_disabled_preview = self.client.post(
+                site_disabled_url,
+                {"action": "upload", "shift_label": "Night", "report_pdf": upload},
+            )
+        self.assertEqual(site_disabled_preview.status_code, 200)
+        self.assertFalse(site_disabled_preview.context["report"]["tank_readings"])
+        self.assertContains(site_disabled_preview, "Tank Reading disabled for site")
+        site_disabled_confirmed = self.client.post(site_disabled_url, {
+            "action": "confirm",
+            "selected_date": "2026-10-08",
+            "report_token": site_disabled_preview.context["report_token"],
+            "shift_label": "Night",
+            "cash_up_forecourt_total": "100.00",
+            "cash_up_safedrops": "20.00",
+            "cash_up_account_1": "3.00",
+            "cash_up_payout_1": "4.00",
+        })
+        self.assertEqual(site_disabled_confirmed.status_code, 302)
+        site_disabled_reading = DailyFuelReading.objects.get(
+            site=self.site,
+            business_date=date(2026, 10, 8),
+            shift_label="Night",
+        )
+        self.assertFalse(site_disabled_reading.tank_readings.exists())
 
     def test_confirmed_opening_mismatch_notifies_hq_until_cleared(self):
         CashUpShiftRecord.objects.create(

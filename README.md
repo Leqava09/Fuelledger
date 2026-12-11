@@ -12,7 +12,7 @@ Use the Django admin to create sites and users. A user's FuelLedger permissions 
 
 ## POS report importing
 
-The electronic-readings workflow accepts POS End of Shift and Business Analysis PDF reports. The report date and POS site must match the selected site. Site matching accepts either the configured site name or its trading name after `T/A` (trading as), whether the report or configured name includes the legal-entity prefix; branches are matched by trading name. `Test Test Site` is exempt for cross-site testing. End of Shift reports do not import tank readings. Confirmed POS shift-number gaps are saved with the cash-up and shown in the HQ Notification Center. Apply pending migrations with `python manage.py migrate` before deployment.
+The electronic-readings workflow accepts POS End of Shift and Business Analysis PDF reports. The report date and POS site must match the selected site. Site matching accepts either the configured site name or its trading name after `T/A` (trading as), whether the report or configured name includes the legal-entity prefix; branches are matched by trading name. `Test Test Site` is exempt for cross-site testing. End of Shift reports do not import tank readings. Each tank has an `Import Tank into POS` setting in its site configuration; disabled tanks and their nozzles are excluded from POS imports. Confirmed POS shift-number gaps are saved with the cash-up and shown in the HQ Notification Center. Apply pending migrations with `python manage.py migrate` before deployment.
 
 ## cPanel deployment
 

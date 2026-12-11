@@ -1869,7 +1869,7 @@ def daily_fuel_reading_entry(request, slug):
 def _report_nozzle_mapping(site, report_rows, selected_ids=None):
 	configured_nozzles = [
 		(nozzle, tank)
-		for tank in site.tanks.prefetch_related("nozzles").all()
+		for tank in site.tanks.filter(import_to_pos=True).prefetch_related("nozzles")
 		for nozzle in tank.nozzles.all()
 	]
 	nozzle_choices = [
@@ -1908,6 +1908,72 @@ def _report_grade_key(grade):
 	return re.sub(r"[^a-z0-9]", "", grade.casefold())
 
 
+def _exclude_disabled_pos_rows(site, report):
+	tanks = list(site.tanks.order_by("name"))
+	tanks_by_id = {tank.pk: tank for tank in tanks}
+	excluded_rows = list(report.get("excluded_pos_rows", []))
+	configured_nozzles = list(
+		Nozzle.objects.filter(tank__site=site)
+		.select_related("tank")
+		.order_by("name")
+	)
+	nozzles_by_id = {nozzle.pk: nozzle for nozzle in configured_nozzles}
+
+	for report_key in ("nozzles", "mechanical_nozzles"):
+		enabled_numbers = set()
+		disabled_numbers = set()
+		for nozzle in configured_nozzles:
+			match = re.search(r"(\d+)\s*$", nozzle.name)
+			if not match:
+				continue
+			number = int(match.group(1))
+			if nozzle.tank.import_to_pos:
+				enabled_numbers.add(number)
+			else:
+				disabled_numbers.add(number)
+		rows = []
+		for row in report.get(report_key, []):
+			number = row.get("number")
+			stored_nozzle = nozzles_by_id.get(site.report_nozzle_mapping.get(str(number)))
+			stored_nozzle_is_disabled = stored_nozzle is not None and not stored_nozzle.tank.import_to_pos
+			if stored_nozzle_is_disabled or (number in disabled_numbers and number not in enabled_numbers):
+				excluded_rows.append(f"Nozzle {number}")
+			else:
+				rows.append(row)
+		report[report_key] = rows
+
+	active_tank_ids = {tank.pk for tank in tanks if tank.import_to_pos}
+	tank_rows = []
+	for row in report.get("tank_readings", []):
+		row_label = f"Tank row {row.get('row', row['grade_index'])} ({row['grade']} {row['grade_index']})"
+		if not site.use_tank_readings:
+			excluded_rows.append(f"{row_label} (Tank Reading disabled for site)")
+			continue
+		mapping_key = f"{_report_grade_key(row['grade'])}_{row['grade_index']}"
+		try:
+			mapped_tank_id = int(site.report_tank_mapping.get(mapping_key))
+		except (TypeError, ValueError):
+			mapped_tank_id = None
+		mapped_tank = tanks_by_id.get(mapped_tank_id)
+		if mapped_tank is None:
+			grade_tanks = [
+				tank for tank in tanks
+				if _report_grade_key(tank.product) == _report_grade_key(row["grade"])
+			]
+			try:
+				grade_index = int(row["grade_index"])
+			except (KeyError, TypeError, ValueError):
+				grade_index = 0
+			if 0 < grade_index <= len(grade_tanks):
+				mapped_tank = grade_tanks[grade_index - 1]
+		if mapped_tank is not None and mapped_tank.pk not in active_tank_ids:
+			excluded_rows.append(row_label)
+		else:
+			tank_rows.append(row)
+	report["tank_readings"] = tank_rows
+	report["excluded_pos_rows"] = list(dict.fromkeys(excluded_rows))
+
+
 def _report_product_mapping(site, report_rows, selected_products=None):
 	products = _site_fuel_products(list(site.tanks.all()))
 	product_keys = {}
@@ -1928,7 +1994,7 @@ def _report_product_mapping(site, report_rows, selected_products=None):
 
 
 def _report_tank_mapping(site, report_rows, selected_tanks=None):
-	tanks = list(site.tanks.order_by("name"))
+	tanks = list(site.tanks.filter(import_to_pos=True).order_by("name"))
 	choices = [{"id": tank.pk, "label": f"{tank.name} / {tank.product}"} for tank in tanks]
 	used_ids = set()
 	for row in report_rows:
@@ -1985,6 +2051,7 @@ def _report_opening_mismatches(site, selected_date, shift_label, report_rows, se
 
 
 def _report_review_context(site, report, shift_label, selected_nozzles=None, selected_products=None, selected_tanks=None):
+	_exclude_disabled_pos_rows(site, report)
 	_report_nozzle_mapping(site, report["nozzles"], selected_nozzles)
 	_report_nozzle_mapping(site, report.get("mechanical_nozzles", []), selected_nozzles)
 	_report_product_mapping(site, report["fuel_sales"], selected_products)
@@ -2096,6 +2163,7 @@ def _report_review_context(site, report, shift_label, selected_nozzles=None, sel
 			)
 		),
 		"tank_choices": tank_choices,
+		"excluded_pos_rows": report.get("excluded_pos_rows", []),
 	}
 
 
@@ -2141,6 +2209,7 @@ def fuel_report_import(request, slug):
 		if payload.get("site_id") != site.pk:
 			context["error"] = "This report was prepared for a different site. Upload it again here."
 			return render(request, "ledger/fuel_report_import.html", context)
+		_exclude_disabled_pos_rows(site, payload)
 		if not _pos_report_site_matches(site, payload.get("site_name")):
 			context["error"] = "The POS report belongs to a different site. Import it from the matching site."
 			return render(request, "ledger/fuel_report_import.html", context)
@@ -2156,9 +2225,9 @@ def fuel_report_import(request, slug):
 
 		configured_nozzles = {
 			nozzle.pk: nozzle
-			for nozzle in Nozzle.objects.filter(tank__site=site).select_related("tank")
+			for nozzle in Nozzle.objects.filter(tank__site=site, tank__import_to_pos=True).select_related("tank")
 		}
-		configured_tanks = {tank.pk: tank for tank in site.tanks.all()}
+		configured_tanks = {tank.pk: tank for tank in site.tanks.filter(import_to_pos=True)}
 		products = _site_fuel_products(list(configured_tanks.values()))
 		mapped_nozzle_ids = [row.get("selected_nozzle_id") for row in payload.get("nozzles", [])]
 		mapped_product_names = [row.get("selected_product") for row in payload.get("fuel_sales", [])]
@@ -2601,10 +2670,7 @@ def fuel_report_import(request, slug):
 	if not _pos_report_site_matches(site, report.get("site_name")):
 		context["error"] = "The POS report belongs to a different site. Import it from the matching site."
 		return render(request, "ledger/fuel_report_import.html", context)
-	if report["tank_readings"] and (
-		not _site_uses_fuel_reading(site, "tank-reading")
-		or not _can_access_site_form(request.user, site, "tank-reading")
-	):
+	if report["tank_readings"] and _site_uses_fuel_reading(site, "tank-reading") and not _can_access_site_form(request.user, site, "tank-reading"):
 		return HttpResponseForbidden("This report contains tank readings, but your account or site is not configured to import them.")
 	if report["period_to"] < report["period_from"] or report["period_to"].date() != report["business_date"]:
 		context["error"] = "The report period is invalid or spans multiple business dates."

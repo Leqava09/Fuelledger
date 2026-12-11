@@ -92,6 +92,7 @@ class Tank(models.Model):
 	name = models.CharField(max_length=70, help_text="For example: Tank 1")
 	product = models.CharField(max_length=90, help_text="For example: Diesel")
 	capacity_litres = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name="Tank capacity (L)")
+	import_to_pos = models.BooleanField(default=True, verbose_name="Import Tank into POS")
 
 	class Meta:
 		ordering = ["name"]

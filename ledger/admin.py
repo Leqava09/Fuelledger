@@ -86,7 +86,7 @@ def _record_site_inline_changes(request, site, formset):
 class TankInlineForm(forms.ModelForm):
 	class Meta:
 		model = Tank
-		fields = ("name", "product", "capacity_litres")
+		fields = ("name", "product", "capacity_litres", "import_to_pos")
 		widgets = {
 			"name": forms.TextInput(attrs={"size": 14, "style": "width: 145px; max-width: 100%;"}),
 			"product": forms.TextInput(attrs={"size": 17, "style": "width: 170px; max-width: 100%;"}),
@@ -584,7 +584,7 @@ class TankInline(nested_admin.NestedStackedInline):
 	inlines = (NozzleInline,)
 	classes = ("fuel-tanks-inline",)
 	extra = 0
-	fields = ("name", "product", "capacity_litres")
+	fields = ("name", "product", "capacity_litres", "import_to_pos")
 	verbose_name = " "
 	verbose_name_plural = "Tanks"
 

@@ -14,6 +14,7 @@
     <div class="form-section-title"><span>01</span><h2>Review report values</h2></div>
     <p>Report date: <strong>{{ report.business_date }}</strong>{% if report.site_name %} / POS site: <strong>{{ report.site_name }}</strong>{% endif %}{% if report.pos_shift_number %} / POS shift: <strong>{{ report.pos_shift_number }}</strong>{% endif %}. This report imports readings and mapped cash-up values together into the selected shift.</p>
     <p>Review every mapping and value. Nothing is saved until you confirm.</p>
+    {% if excluded_pos_rows %}<div class="report-import-notice" role="status"><strong>Excluded from this import by the site/tank settings:</strong> {{ excluded_pos_rows|join:", " }}.</div>{% endif %}
     {% if overwrite_existing or overwrite_cash_up %}<div class="report-import-notice" role="status">This shift already has saved data. Confirming will replace matching electronic and mechanical readings, tank readings, imported fuel sales, and the mapped cash-up values.</div>{% endif %}
     <form method="post" class="entry-form">
         {% csrf_token %}
