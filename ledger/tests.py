@@ -17,7 +17,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
-from django.test import Client, TestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
@@ -47,6 +47,24 @@ from ledger.models import (
     TankDipReading,
     UserProfile,
 )
+from ledger.middleware import SiteAccessMiddleware
+from ledger.views import _pos_report_site_matches
+
+
+class POSReportSiteMatchingTests(SimpleTestCase):
+    def test_site_matches_trading_as_name_in_either_configuration(self):
+        trading_name = "Texan Roodeplaat"
+        full_name = "Erius Olie BK t/a Texan Roodeplaat"
+
+        self.assertTrue(_pos_report_site_matches(Site(name=trading_name), full_name))
+        self.assertTrue(_pos_report_site_matches(Site(name=full_name), trading_name))
+        self.assertTrue(_pos_report_site_matches(Site(name=full_name), full_name))
+
+    def test_shared_legal_name_does_not_match_a_different_trading_site(self):
+        site = Site(name="Erius Olie BK t/a Texan Roodeplaat")
+
+        self.assertFalse(_pos_report_site_matches(site, "Erius Olie BK t/a Texan Meyerton"))
+        self.assertFalse(_pos_report_site_matches(Site(name="Erius Olie BK"), "Erius Olie BK t/a Texan Roodeplaat"))
 
 
 class CalculationTests(TestCase):
@@ -132,6 +150,53 @@ class FirstHQUserSetupTests(TestCase):
         self.assertNotContains(self.client.get(reverse("login")), "Add first-time user")
         self.assertEqual(self.client.get(reverse("first-hq-user-setup")).status_code, 404)
         self.assertEqual(self.client.post(reverse("first-hq-user-setup")).status_code, 404)
+
+
+class UserActivityTrackingTests(TestCase):
+    def test_activity_updates_on_later_request_without_another_login(self):
+        user = User.objects.create_user(username="activity-user", password="test-pass-123")
+        site = Site.objects.create(name="Activity Site")
+        profile = UserProfile.objects.create(user=user, role=UserProfile.Role.SITE, site=site)
+        middleware = SiteAccessMiddleware(lambda request: None)
+        request = RequestFactory().get("/")
+        request.user = user
+        first_activity = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.get_current_timezone())
+
+        with patch("ledger.middleware.timezone.now", return_value=first_activity):
+            middleware(request)
+
+        profile.refresh_from_db()
+        self.assertEqual(profile.last_activity_at, first_activity)
+
+        request = RequestFactory().get("/")
+        request.user = user
+        later_activity = datetime(2026, 12, 4, 9, 30, tzinfo=timezone.get_current_timezone())
+        with patch("ledger.middleware.timezone.now", return_value=later_activity):
+            middleware(request)
+
+        profile.refresh_from_db()
+        self.assertEqual(profile.last_activity_at, later_activity)
+
+        user_admin = admin.site._registry[User]
+        self.assertEqual(user_admin.list_display[4:6], ("is_staff", "last_activity"))
+        self.assertEqual(user_admin.last_activity(user), "2026-12-04 09:30:00")
+
+    def test_activity_is_tracked_for_superuser_without_a_profile(self):
+        user = User.objects.create_superuser(
+            username="activity-superuser",
+            password="test-pass-123",
+            email="activity-superuser@example.com",
+        )
+        request = RequestFactory().get("/")
+        request.user = user
+        activity = datetime(2026, 12, 4, 9, 30, tzinfo=timezone.get_current_timezone())
+
+        with patch("ledger.middleware.timezone.now", return_value=activity):
+            SiteAccessMiddleware(lambda request: None)(request)
+
+        profile = UserProfile.objects.get(user=user)
+        self.assertEqual(profile.role, UserProfile.Role.HQ)
+        self.assertEqual(profile.last_activity_at, activity)
 
 
 class SiteConfigurationAdminTests(TestCase):
@@ -338,10 +403,30 @@ class SiteConfigurationAdminTests(TestCase):
         self.assertEqual(tank_form.fields["product"].max_length, 90)
         self.assertEqual(tank_form.fields["capacity_litres"].max_digits, 12)
         self.assertEqual(tank_form.fields["capacity_litres"].widget.attrs["step"], "0.01")
+        self.assertEqual(nozzle_form.fields["name"].widget.attrs["data-nozzle-number"], "true")
+        self.assertIn("js/nozzle_number_input.js", SiteAdmin.Media.js)
         self.assertTrue(all(
             SiteAdminForm().fields[field_name].widget.attrs["style"].startswith("width: 50%;")
             for field_name in ("name", "manager_name", "contact_number", "contact_email")
         ))
+
+    def test_nozzle_inline_form_cleans_numbered_entries(self):
+        for entered, expected in (
+            ("1", "1"),
+            ("Nozzle 1", "1"),
+            ("- Nozzle 1", "1"),
+            ("niji 78", "78"),
+            ("Dispenser Alpha", "Dispenser Alpha"),
+        ):
+            with self.subTest(entered=entered):
+                form = NozzleInlineForm(data={"name": entered})
+
+                self.assertTrue(form.is_valid(), form.errors)
+                self.assertEqual(form.cleaned_data["name"], expected)
+
+        empty_nozzle_form = NozzleInlineForm(data={"name": "Nozzle"})
+        self.assertFalse(empty_nozzle_form.is_valid())
+        self.assertIn("Enter the number only", NozzleInlineForm().fields["name"].help_text)
 
     def test_tank_heading_does_not_repeat_tank_prefix(self):
         admin_user = User.objects.create_superuser(username="tank-admin", password="test-pass-123", email="tank-admin@example.com")

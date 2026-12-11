@@ -1665,8 +1665,16 @@ def _pos_report_site_matches(site, report_site_name):
 	normalize = lambda value: re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
 	if normalize(site.name) in {"test", "testsite", "testtestsite"}:
 		return True
-	report_names = re.split(r"\bt\s*/\s*a\b", str(report_site_name or ""), flags=re.IGNORECASE)
-	return normalize(site.name) in {normalize(name) for name in report_names}
+
+	def site_names(value):
+		name = str(value or "").strip()
+		names = {normalize(name)} if name else set()
+		trading_names = re.split(r"\bt\s*/\s*a\b", name, maxsplit=1, flags=re.IGNORECASE)
+		if len(trading_names) > 1 and trading_names[1].strip():
+			names.add(normalize(trading_names[1]))
+		return names
+
+	return bool(site_names(site.name) & site_names(report_site_name))
 
 
 def _pos_shift_sequence_issue(site, report_shift_number, selected_date, shift_label):

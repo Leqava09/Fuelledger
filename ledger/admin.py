@@ -1,4 +1,7 @@
+import re
+
 from django import forms
+from django.core.exceptions import ValidationError
 from django.contrib import admin
 from django.contrib.admin import AdminSite
 from django.contrib.admin.widgets import FilteredSelectMultiple
@@ -7,6 +10,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import Group, User
 from django.shortcuts import redirect
 from django.urls import reverse
+from django.utils import timezone
 import nested_admin
 
 from .models import (
@@ -94,13 +98,24 @@ class NozzleInlineForm(forms.ModelForm):
 	name = forms.CharField(
 		label="No",
 		max_length=60,
-		help_text="",
-		widget=forms.TextInput(attrs={"size": 3, "style": "width: 45px; max-width: 100%;"}),
+		help_text="Enter the number only (for example, 1). Letters and symbols are removed from numbered entries.",
+		widget=forms.TextInput(attrs={
+			"size": 3,
+			"style": "width: 45px; max-width: 100%;",
+			"data-nozzle-number": "true",
+		}),
 	)
 
 	class Meta:
 		model = Nozzle
 		fields = ("name",)
+
+	def clean_name(self):
+		name = self.cleaned_data["name"].strip()
+		name = re.sub(r"^\s*-?\s*nozzle\b\s*[-:#]?\s*", "", name, count=1, flags=re.IGNORECASE).strip()
+		if not name:
+			raise ValidationError("Enter a nozzle number or label.")
+		return re.sub(r"\D", "", name) or name
 
 
 class CardMachineInlineForm(forms.ModelForm):
@@ -206,6 +221,7 @@ class FuelLedgerUserAdmin(UserAdmin):
 	form = FuelLedgerUserChangeForm
 	add_form = FuelLedgerUserCreationForm
 	inlines = ()
+	list_display = ("username", "email", "first_name", "last_name", "is_staff", "last_activity")
 	add_fieldsets = (
 		(None, {"classes": ("wide",), "fields": ("username", "first_name", "last_name", "email", "phone_number", "password1", "password2")}),
 		("Permissions", {"fields": ("is_active", "groups", "user_permissions")}),
@@ -255,10 +271,21 @@ class FuelLedgerUserAdmin(UserAdmin):
 		return self._site_scope_allowed(request) or self._hq_admin_allowed(request) or super().has_delete_permission(request, obj)
 
 	def get_queryset(self, request):
-		queryset = super().get_queryset(request)
+		queryset = super().get_queryset(request).select_related("fuel_profile")
 		if request.current_site:
 			queryset = queryset.filter(fuel_profile__site=request.current_site)
 		return queryset
+
+	@admin.display(description="Last activity", ordering="fuel_profile__last_activity_at")
+	def last_activity(self, obj):
+		try:
+			last_activity = obj.fuel_profile.last_activity_at
+		except UserProfile.DoesNotExist:
+			last_activity = None
+		last_activity = last_activity or obj.last_login
+		if not last_activity:
+			return "-"
+		return timezone.localtime(last_activity).strftime("%Y-%m-%d %H:%M:%S")
 
 	def get_fieldsets(self, request, obj=None):
 		if request.current_site:
@@ -653,7 +680,7 @@ class SiteAdmin(nested_admin.NestedModelAdmin):
 
 	class Media:
 		css = {"all": ("css/site_shift_selector.css",)}
-		js = ("js/site_shift_selector.js",)
+		js = ("js/site_shift_selector.js", "js/nozzle_number_input.js")
 
 
 admin.site.unregister(User)

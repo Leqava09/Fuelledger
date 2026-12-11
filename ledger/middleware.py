@@ -2,6 +2,7 @@ import re
 
 from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 
 class SiteAccessMiddleware:
@@ -12,6 +13,13 @@ class SiteAccessMiddleware:
         request.current_site = None
         request.is_hq_context = False
         profile = self._profile(request.user) if request.user.is_authenticated else None
+        if request.user.is_authenticated and request.user.is_superuser and profile is None:
+            from .models import UserProfile
+
+            profile, _ = UserProfile.objects.get_or_create(
+                user=request.user,
+                defaults={"role": UserProfile.Role.HQ},
+            )
         request.is_hq_user = request.user.is_superuser or bool(profile and profile.role == "HQ")
         path = request.path_info
 
@@ -56,6 +64,10 @@ class SiteAccessMiddleware:
             if not request.user.is_superuser and (not profile or (profile.role == "SITE" and profile.site_id != site.id)):
                 return HttpResponseForbidden("You do not have access to this site.")
             request.current_site = site
+
+        if profile:
+            profile.last_activity_at = timezone.now()
+            profile.save(update_fields=["last_activity_at"])
 
         return self.get_response(request)
 

@@ -256,6 +256,7 @@ class UserProfile(models.Model):
 	can_configure = models.BooleanField(default=False, verbose_name="Can configure cash-up fields")
 	can_manage_users = models.BooleanField(default=False, verbose_name="Can manage site users and groups")
 	form_permissions = models.JSONField(default=default_site_form_permissions, blank=True)
+	last_activity_at = models.DateTimeField(null=True, blank=True, editable=False)
 
 	def clean(self):
 		if self.role == self.Role.SITE and self.site_id is None:

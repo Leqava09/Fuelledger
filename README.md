@@ -8,11 +8,11 @@ FuelLedger uses PostgreSQL only. It defaults to a separate database named `fuell
 
 Create a virtual environment, install `requirements.txt`, set `FUELLEDGER_SECRET_KEY`, then run `python manage.py migrate`, `python manage.py createsuperuser`, and `python manage.py runserver`.
 
-Use the Django admin to create sites and users. A user's FuelLedger permissions section assigns their HQ/site role and whether they can configure cash-up fields. Give site users a site assignment; HQ users have no single site assignment. New sites receive a starter cash-up form the first time their ledger is opened.
+Use the Django admin to create sites and users. A user's FuelLedger permissions section assigns their HQ/site role and whether they can configure cash-up fields. Give site users a site assignment; HQ users have no single site assignment. The HQ user list shows each account's last activity, updated when an authenticated request is made; Django's Last login remains the actual sign-in time. New sites receive a starter cash-up form the first time their ledger is opened.
 
 ## POS report importing
 
-The electronic-readings workflow accepts POS End of Shift and Business Analysis PDF reports. The report date and POS site must match the selected site; `Test Test Site` is exempt for cross-site testing. End of Shift reports do not import tank readings. Confirmed POS shift-number gaps are saved with the cash-up and shown in the HQ Notification Center. Apply pending migrations with `python manage.py migrate` before deployment.
+The electronic-readings workflow accepts POS End of Shift and Business Analysis PDF reports. The report date and POS site must match the selected site. Site matching accepts either the configured site name or its trading name after `T/A` (trading as), whether the report or configured name includes the legal-entity prefix; branches are matched by trading name. `Test Test Site` is exempt for cross-site testing. End of Shift reports do not import tank readings. Confirmed POS shift-number gaps are saved with the cash-up and shown in the HQ Notification Center. Apply pending migrations with `python manage.py migrate` before deployment.
 
 ## cPanel deployment
 
